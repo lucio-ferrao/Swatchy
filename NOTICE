@@ -1,0 +1,36 @@
+Swatchy
+Copyright (C) 2026 Lúcio Ferrão
+
+A Swatchy é software livre: pode ser redistribuída e/ou modificada nos termos da GNU Affero General Public License,
+publicada pela Free Software Foundation, na versão 3 da licença ou (à escolha de quem a recebe) em qualquer versão
+posterior. É distribuída na esperança de ser útil, mas SEM QUALQUER GARANTIA, nem sequer a garantia implícita de
+COMERCIALIZAÇÃO ou de ADEQUAÇÃO A UM FIM ESPECÍFICO. O texto da licença está em LICENSE.
+
+
+Partes que vêm de outros projetos
+
+Gadgetbridge (https://codeberg.org/Freeyourgadget/Gadgetbridge), GNU AGPL 3.0 ou posterior:
+- o protocolo dos Fossil híbridos com ecrã, transcrito em Pedidos.kt, Relogio.kt, Atividade.kt e Mostrador.kt
+  (app/src/main/java/org/ferrao/swatchy/);
+- o protocolo dos Withings (service/devices/withingssteelhr), transcrito em Withings.kt;
+- a obtenção da chave do relógio pela conta Fossil (ferramentas/chave_fossil.py e ContaFossil.kt);
+- os ficheiros do mostrador do Gadgetbridge em app/src/main/assets/fossil_hr/.
+
+fossil-hr-gbapps (https://codeberg.org/Freeyourgadget/fossil-hr-gbapps), GNU AGPL 3.0:
+- relogio/mostrador/open_source_watchface.js, a partir do open_source_watchface.js (commit 465320a), com as mudanças
+  descritas no próprio ficheiro.
+
+Fossil-HR-SDK (https://github.com/dakhnod/Fossil-HR-SDK):
+- o esqueleto das apps do relógio (relogio/*/app.js) segue o exemplo simple-menu; as apps empacotam-se com o pack.py
+  do SDK, que não está incluído.
+
+WatchAuthenticator (https://github.com/dakhnod/WatchAuthenticator):
+- a troca de chave pelo servidor da Fossil (ContaFossil.kt e Negociacao.kt) usa os mesmos pedidos.
+
+Ícones em app/src/main/res/drawable/ic_*.xml, exceto ic_launcher e ic_seta_botao, na Apache License 2.0
+(https://www.apache.org/licenses/LICENSE-2.0):
+- Material Design Icons, da Pictogrammers (https://pictogrammers.com/library/mdi/);
+- Material Icons e Material Symbols, da Google (https://fonts.google.com/icons).
+
+Algarismos do relógio da pré-visualização (app/src/main/res/drawable/relogio.xml): contornos da letra Liberation Sans
+Bold (https://github.com/liberationfonts/liberation-fonts), SIL Open Font License 1.1.

@@ -1,0 +1,8 @@
+[
+    {"id": 0, "type": "container", "direction": 1, "main_alignment": 0, "cross_alignment": 1, "dimension": {"type": "rigid", "width": 240, "height": 240}, "placement": {"type": "absolute", "left": 0, "top": 0}, "visible": true, "inversion": false},
+    {"id": 1, "parent_id": 0, "type": "image", "image_name": "#icone", "draw_mode": 1, "dimension": {"type": "rigid", "width": 72, "height": 72}, "placement": {"type": "absolute", "left": 84, "top": 26}, "visible": true, "inversion": false},
+    {"id": 2, "parent_id": 0, "type": "container", "direction": 1, "main_alignment": 1, "cross_alignment": 1, "dimension": {"type": "rigid", "width": 200, "height": 20}, "placement": {"type": "absolute", "left": 20, "top": 142}, "visible": true, "inversion": false},
+    {"id": 3, "parent_id": 2, "type": "text", "text": "#estado", "ppem": 17, "color": 3, "placement": {"type": "relative"}, "visible": true, "inversion": false},
+    {"id": 4, "parent_id": 0, "type": "container", "direction": 1, "main_alignment": 1, "cross_alignment": 1, "dimension": {"type": "rigid", "width": 190, "height": 20}, "placement": {"type": "absolute", "left": 25, "top": 166}, "visible": true, "inversion": false},
+    {"id": 5, "parent_id": 4, "type": "text", "text": "#ajuda", "ppem": 17, "color": 3, "placement": {"type": "relative"}, "visible": true, "inversion": false}
+]
