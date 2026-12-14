@@ -31,6 +31,7 @@ import java.time.LocalDateTime
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.util.UUID
+import kotlin.concurrent.thread
 import kotlin.math.ceil
 import kotlin.math.min
 import kotlin.math.roundToInt
@@ -123,6 +124,8 @@ class Withings(
         val primeiro: String = nome, val resumo: String = texto,
         /** A hora da notificação, para a ordem dos que se carregam ao arrancar ([carregarPendentes]). */
         val quando: Long = System.currentTimeMillis(),
+        /** A categoria ANCS: 0, outra; [CATEGORIA_CHAMADA] na chamada a fingir de [encontrar]. */
+        val categoria: Int = 0,
     ) {
         var fase = 0
         var enviadoEm = 0L
@@ -139,6 +142,17 @@ class Withings(
     private var entradasTreino = emptyMap<Int, String>()
     /** O objetivo de passos que o relógio tem ([ponteiroDosPassos]), por ligação. */
     private var objetivoEnviado: Int? = null
+    private val caldeira = Caldeira(defs)
+    /** A última temperatura da caldeira lida ([lerCaldeiraECasa]); null antes da primeira. */
+    private var temperaturaCaldeira: Int? = null
+    /** Se estás em casa, pela pessoa das Definições ([lerCaldeiraECasa]); sem pessoa, sempre. */
+    private var emCasa = false
+    /** Os ecrãs personalizados que o relógio tem na lista ([atualizarEcras]), por ligação. */
+    private var listaEnviada: List<Int>? = null
+    /** As linhas de cada ecrã personalizado que o relógio tem ([atualizarEcras]), por ligação. */
+    private var conteudoEnviado: Map<Int, Pair<String, String>>? = null
+    /** A chamada a fingir de [encontrar], enquanto está no relógio. */
+    private var chamada: Aviso? = null
     /** Se as notificações já pendentes ao arrancar já foram carregadas ([carregarPendentes]). */
     private var pendentesCarregados = false
     /** A hora de início do último treino que o relógio começou ([treinoComecou]). */
@@ -210,6 +224,57 @@ class Withings(
         }
         if (protocoloPronto) treinos()
         ponteiroDosPassos()
+    }
+
+    /**
+     * Procurar o relógio, a pedido (cartão do Withings): uma chamada a fingir de "Swatchy" ([APP_CHAMADA]), fora da
+     * lista das notificações, e ao mesmo tempo a vibração direta
+     * (VIBRAR, do dicionário da app da Withings; experiência). A chamada sai ao fim de [DURACAO_ENCONTRAR_MS] ou ao
+     * tocar outra vez.
+     */
+    fun encontrar() = handler.post {
+        if (chamada != null) {
+            terminarChamada()
+            registar("Withings: encontrar o relógio: parado")
+            return@post
+        }
+        if (!protocoloPronto) {
+            registar("Withings: encontrar o relógio: sem ligação")
+            return@post
+        }
+        val c = Aviso(CHAVE_CHAMADA, proximoUid++, APP_CHAMADA, "Swatchy", "",
+            Icon.createWithResource(contexto, R.drawable.ic_phone_outline), categoria = CATEGORIA_CHAMADA)
+        chamada = c
+        if (ancsAtivo) enviarAdicionado(c)
+        registar("Withings: encontrar o relógio: chamada" + (if (ancsAtivo) "" else " por enviar (sem ANCS)") +
+            " e vibração")
+        vibrar.run()
+        handler.postDelayed(fimDaChamada, DURACAO_ENCONTRAR_MS)
+    }
+
+    /**
+     * A vibração direta de [encontrar], repetida de [INTERVALO_VIBRAR_MS] em [INTERVALO_VIBRAR_MS] enquanto a chamada
+     * está no relógio: uma ordem só (5 vezes 1 s) vibrava pouco.
+     */
+    private val vibrar: Runnable = object : Runnable {
+        override fun run() {
+            if (chamada == null || gatt == null) return
+            pedir(VIBRAR, listOf(bloco(B_VIBRAR, ByteBuffer.allocate(5).putShort(VIBRAR_LIGADO_MS)
+                .putShort(VIBRAR_DESLIGADO_MS).put(VIBRAR_VEZES).array())), fim = true) { r ->
+                if (r.tipo == TRANSFER_COMPLETE) registar("Withings: vibração direta recusada")
+            }
+            handler.postDelayed(this, INTERVALO_VIBRAR_MS)
+        }
+    }
+
+    private val fimDaChamada = Runnable { terminarChamada() }
+
+    private fun terminarChamada() {
+        handler.removeCallbacks(fimDaChamada)
+        handler.removeCallbacks(vibrar)
+        val c = chamada ?: return
+        chamada = null
+        if (ancsAtivo) notificarServidor(fonte, fonteAncs(EVENTO_REMOVIDA, c.uid))
     }
 
     /** A chave da notificação de teste, no formato das do Android ([appDe]). */
@@ -358,7 +423,8 @@ class Withings(
         pedir(DESCONHECIDA_014E, listOf(bloco(B_DESCONHECIDO_0217, inteiros(0))))
         pedir(SET_USER_UNIT, listOf(unidade(UNIDADE_PESO, KG)))
         pedir(GET_SCREEN_SETTINGS)
-        ecras()
+        listaEnviada = null
+        atualizarEcras(forcar = true)
         pedir(GLANCE_GET)
         pedir(DESCONHECIDA_0996)
         semLembreteDeAtividade()
@@ -456,7 +522,10 @@ class Withings(
         pedir(SET_USER_UNIT, listOf(unidade(UNIDADE_DISTANCIA, KM)))
         pedir(SET_USER_UNIT, listOf(unidade(UNIDADE_RELOGIO, H24)))
         semLembreteDeAtividade()
-        ecras()
+        listaEnviada = null
+        conteudoEnviado = null
+        atualizarEcras(forcar = true)
+        lerCaldeiraECasa()
         treinos()
         pedir(SYNC_OK) {
             if (!protocoloPronto) registar("Withings: ligado")
@@ -740,10 +809,14 @@ class Withings(
         }
     }
 
-    /** O [ponteiroDosPassos] de [INTERVALO_PASSOS_MS] em [INTERVALO_PASSOS_MS], com os passos que se vão dando. */
+    /**
+     * O [ponteiroDosPassos] e a [lerCaldeiraECasa] de [INTERVALO_PASSOS_MS] em [INTERVALO_PASSOS_MS], com os passos que
+     * se vão dando, a temperatura da caldeira e se estás em casa.
+     */
     private val lerPassos: Runnable = object : Runnable {
         override fun run() {
             ponteiroDosPassos()
+            lerCaldeiraECasa()
             handler.postDelayed(this, INTERVALO_PASSOS_MS)
         }
     }
@@ -766,11 +839,13 @@ class Withings(
             return
         }
         val a = entradasTreino[codigo]?.let { avisos[it] }
-        if (a == null) {
-            registar("Withings: treino começado, sem notificação para reenviar")
-        } else {
-            registar("Withings: treino começado: a reenviar ${a.nome} (${a.app})")
-            reenviar(a)
+        when {
+            codigo == CODIGO_AQUECER -> aquecerCaldeira()
+            a == null -> registar("Withings: treino começado, sem notificação para reenviar")
+            else -> {
+                registar("Withings: treino começado: a reenviar ${a.nome} (${a.app})")
+                reenviar(a)
+            }
         }
         val ligacao = ligacoes
         handler.postDelayed({
@@ -778,6 +853,16 @@ class Withings(
             registar("Withings: a pedir ao relógio que acabe o treino")
             enviar(mensagem(STOP_LIVE_WORKOUT))
         }, PAUSA_FIM_TREINO_MS)
+    }
+
+    /** O "Aquecer agora" da caldeira no Home Assistant ([Caldeira.aquecer]), noutra thread, pela lista de treinos. */
+    private fun aquecerCaldeira() = thread {
+        val r = try {
+            caldeira.aquecer()
+        } catch (e: Exception) {
+            "falhou: $e"
+        }
+        handler.post { registar("Withings: aquecer a caldeira: $r") }
     }
 
     /** O relógio acabou um treino: o de procurar o telemóvel cala-o (os outros acaba-os a Swatchy, [treinoComecou]). */
@@ -808,40 +893,61 @@ class Withings(
         listOf(bloco(B_LOCAL_NOTIFICATION, byteArrayOf(0, 0, 0, AVISO_LEMBRETE_ATIVIDADE, 0))), fim = true)
 
     /**
-     * Os ecrãs do relógio ([ECRAS]): os que a app da Withings grava, e à frente o dos treinos, onde está a última
-     * notificação ([treinos]).
+     * Os ecrãs personalizados, pela ordem da lista e com as duas linhas de cada um: as notificações pendentes mais
+     * recentes, uma por ecrã de [ECRAS_NOTIFICACAO] (o primeiro nome, curto, e a última mensagem, que o relógio faz
+     * deslizar, só com a letra do relógio e cortados entre palavras em [MAXIMO_LINHA_ECRA] bytes), e a caldeira, se
+     * estiveres em casa. Cabem os que sobram dos [ECRAS] de fábrica em [MAXIMO_ECRAS]; as notificações vão primeiro.
      */
-    private fun ecras() = pedir(SET_SCREEN_LIST, ECRAS.map { (id, lugar) ->
-        bloco(B_SCREEN_SETTINGS, ByteBuffer.allocate(18).putInt(id).putInt(ID_UTILIZADOR).putInt(0).putInt(0)
-            .put(lugar.toByte()).put(1).array())
-    }, fim = true)
+    private fun ecrasPersonalizados(): Map<Int, Pair<String, String>> {
+        val m = LinkedHashMap<Int, Pair<String, String>>()
+        avisos.values.reversed().take(ECRAS_NOTIFICACAO.size).forEachIndexed { i, a ->
+            m[ECRAS_NOTIFICACAO[i]] = cortado(naLetraDoRelogio(a.primeiro), MAXIMO_LINHA_ECRA) to
+                cortado(naLetraDoRelogio(a.resumo), MAXIMO_LINHA_ECRA)
+        }
+        val t = temperaturaCaldeira
+        if (t != null && emCasa && temCaldeira()) m[ECRA_CALDEIRA] = "Caldeira" to "$t °C"
+        while (m.size > MAXIMO_ECRAS - ECRAS.size) m.remove(m.keys.last())
+        return m
+    }
 
     /**
-     * A lista de treinos do relógio como lista das notificações pendentes: uma entrada por cada, da mais recente, até
-     * uma por código de [CODIGOS_TREINO] (desportos de interior, sem GPS), com o primeiro nome e o resumo da última
-     * mensagem, só com a letra do relógio ([naLetraDoRelogio]) e cortado entre palavras em [MAXIMO_NOME_TREINO] bytes
-     * (sem reticências), e o ícone dela (20×20 e 28×28); no fim, sempre, "Procurar telemóvel" ([CODIGO_PROCURAR]).
-     * Pelo código se sabe qual se escolheu ([entradasTreino], [treinoComecou]). Só se manda quando muda
-     * ([treinosEnviados]). Vai em mensagens de até [MAXIMO_TREINOS] bytes, como na app da Withings e no Gadgetbridge,
-     * só a última com o fim e à espera da resposta.
+     * A lista de ecrãs ([ecrasPersonalizados] à frente, depois os de [ECRAS], a começar pelo dos treinos) e o conteúdo
+     * dos personalizados, cada um só quando muda ([listaEnviada], [conteudoEnviado]); [forcar] na sincronização, antes
+     * do SYNC_OK. Os personalizados são como os "nudges" que a app da Withings recebe do servidor dela (a API de
+     * parceiros: até 2 linhas de 15 caracteres; o relógio faz deslizar o texto comprido): cada linha é uma mensagem do
+     * ecrã (CUSTO_SCREEN_SET: o utilizador, início e fim, o ecrã, o estilo e o texto, até 64 bytes), com o estilo
+     * [ESTILO_LINHA_1] ou [ESTILO_LINHA_2]. Cada CUSTO_SCREEN_SET substitui o conteúdo de todos, por isso vão sempre
+     * todos, como na app. Com uma só mensagem o ecrã fica preto; o ícone (como nos treinos, 28×28) não aparece; com
+     * mais de [MAXIMO_ECRAS] na lista o relógio reinicia.
      */
-    private fun treinos() {
-        val lista = avisos.values.reversed().take(CODIGOS_TREINO.size)
-        val assinatura = lista.map { listOf(it.chave, it.primeiro, it.resumo) }
-        if (assinatura == treinosEnviados) return
-        treinosEnviados = assinatura
-        entradasTreino = lista.mapIndexed { i, a -> CODIGOS_TREINO[i] to a.chave }.toMap()
-        val blocos = ArrayList<ByteArray>()
-        lista.forEachIndexed { i, a ->
-            val texto = naLetraDoRelogio("${a.primeiro}: ${a.resumo}")
-            val cabe = { t: String -> t.toByteArray().size <= MAXIMO_NOME_TREINO }
-            // cortado entre palavras, sem reticências: o espaço vai todo para a mensagem
-            val nome = if (cabe(texto)) texto
-                else cortarEntrePalavras(texto) { cabe(it.removeSuffix(RETICENCIAS)) }.removeSuffix(RETICENCIAS)
-            blocos += entradaTreino(CODIGOS_TREINO[i], MODO_SEM_GPS, MARCAS_SEM_GPS, nome, a.icone)
+    private fun atualizarEcras(forcar: Boolean = false) {
+        if (gatt == null || !(protocoloPronto || forcar)) return
+        val m = ecrasPersonalizados()
+        val lista = m.keys.toList()
+        if (lista != listaEnviada) {
+            listaEnviada = lista
+            pedir(SET_SCREEN_LIST, lista.map { ecra(it, 0, ORIGEM_PROPRIA) } +
+                ECRAS.map { (id, lugar) -> ecra(id, lugar, ORIGEM_DE_FABRICA) }, fim = true)
         }
-        blocos += entradaTreino(CODIGO_PROCURAR, MODO_SEM_GPS, MARCAS_SEM_GPS, "Procurar telemóvel",
-            Icon.createWithResource(contexto, R.drawable.ic_phone_outline))
+        if (m.isEmpty() || m == conteudoEnviado) return
+        conteudoEnviado = m
+        val agora = (System.currentTimeMillis() / 1000).toInt()
+        val linha = { id: Int, texto: String, estilo: Byte ->
+            val b = texto.toByteArray()
+            bloco(B_CUSTO_SCREEN, ByteBuffer.allocate(18 + b.size).putInt(ID_UTILIZADOR).putInt(agora - 3600)
+                .putInt(agora + VALIDADE_ECRA_S).putInt(id).put(estilo).put(b.size.toByte()).put(b).array())
+        }
+        pedirEmPartes(CUSTO_SCREEN_SET, m.flatMap { (id, l) ->
+            listOf(linha(id, l.first, ESTILO_LINHA_1), linha(id, l.second, ESTILO_LINHA_2))
+        })
+    }
+
+    /**
+     * [blocos] em mensagens [tipo] de até [MAXIMO_TREINOS] bytes, só a última com o fim e à espera da resposta, como a
+     * app da Withings e o Gadgetbridge fazem com a lista de treinos: uma mensagem de ecrãs personalizados de ~280 bytes
+     * fez o relógio reiniciar a cada ligação.
+     */
+    private fun pedirEmPartes(tipo: Int, blocos: List<ByteArray>) {
         val grupos = ArrayList<List<ByteArray>>()
         var grupo = ArrayList<ByteArray>()
         for (b in blocos) {
@@ -854,8 +960,73 @@ class Withings(
         grupos += grupo
         grupos.forEachIndexed { i, g ->
             val ultima = i == grupos.lastIndex
-            pedir(SET_WORKOUT_SCREEN, g, fim = ultima, esperar = ultima)
+            pedir(tipo, g, fim = ultima, esperar = ultima)
         }
+    }
+
+    /** Um ecrã da lista: o identificador, o utilizador, início e fim (0, sempre), o lugar de fábrica e a origem. */
+    private fun ecra(id: Int, lugar: Int, origem: Int) = bloco(B_SCREEN_SETTINGS, ByteBuffer.allocate(18).putInt(id)
+        .putInt(ID_UTILIZADOR).putInt(0).putInt(0).put(lugar.toByte()).put(origem.toByte()).array())
+
+    private fun temCaldeira() = defs.haEndereco != null && defs.caldeiraSonda != null
+
+    /**
+     * A temperatura da caldeira e se estás em casa (a pessoa das Definições em "home"; sem pessoa, sempre), no Home
+     * Assistant, noutra thread, para o ecrã da caldeira ([atualizarEcras]). O que não se conseguir ler fica como
+     * estava.
+     */
+    private fun lerCaldeiraECasa() {
+        if (!temCaldeira()) return
+        thread {
+            val t = try {
+                caldeira.temperatura()
+            } catch (e: Exception) {
+                handler.post { registar("Withings: caldeira por ler: $e") }
+                null
+            }
+            val pessoa = defs.pessoaHa
+            val casa = if (pessoa == null) true else runCatching { caldeira.estado(pessoa) == "home" }.getOrNull()
+            handler.post {
+                if (t != null) temperaturaCaldeira = t
+                if (casa != null && casa != emCasa) {
+                    emCasa = casa
+                    registar("Withings: " + if (casa) "em casa: com o ecrã da caldeira"
+                        else "fora de casa: sem o ecrã da caldeira")
+                }
+                atualizarEcras()
+            }
+        }
+    }
+
+    /**
+     * Os ecrãs personalizados ([atualizarEcras]) e a lista de treinos do relógio como lista das notificações
+     * pendentes: uma entrada por cada, da mais recente, até
+     * uma por código de [CODIGOS_TREINO] (desportos de interior, sem GPS), com o primeiro nome e o resumo da última
+     * mensagem, só com a letra do relógio ([naLetraDoRelogio]) e cortado entre palavras em [MAXIMO_NOME_TREINO] bytes
+     * (sem reticências), e o ícone dela (20×20 e 28×28); no fim, "Aquecer caldeira" ([CODIGO_AQUECER]), se houver
+     * Home Assistant e sonda, e sempre "Procurar telemóvel" ([CODIGO_PROCURAR]), no máximo [MAXIMO_ENTRADAS_TREINO]
+     * entradas. Pelo código se sabe qual se escolheu ([entradasTreino], [treinoComecou]). Só se manda quando muda
+     * ([treinosEnviados]). Vai em mensagens de até [MAXIMO_TREINOS] bytes, como na app da Withings e no Gadgetbridge,
+     * só a última com o fim e à espera da resposta.
+     */
+    private fun treinos() {
+        atualizarEcras()
+        val fixas = if (temCaldeira()) 2 else 1
+        val lista = avisos.values.reversed().take(min(CODIGOS_TREINO.size, MAXIMO_ENTRADAS_TREINO - fixas))
+        val assinatura = lista.map { listOf(it.chave, it.primeiro, it.resumo) }
+        if (assinatura == treinosEnviados) return
+        treinosEnviados = assinatura
+        entradasTreino = lista.mapIndexed { i, a -> CODIGOS_TREINO[i] to a.chave }.toMap()
+        val blocos = ArrayList<ByteArray>()
+        lista.forEachIndexed { i, a ->
+            val nome = cortado(naLetraDoRelogio("${a.primeiro}: ${a.resumo}"), MAXIMO_NOME_TREINO)
+            blocos += entradaTreino(CODIGOS_TREINO[i], MODO_SEM_GPS, MARCAS_SEM_GPS, nome, a.icone)
+        }
+        if (temCaldeira()) blocos += entradaTreino(CODIGO_AQUECER, MODO_SEM_GPS, MARCAS_SEM_GPS, "Aquecer caldeira",
+            Icon.createWithResource(contexto, R.drawable.ic_flame))
+        blocos += entradaTreino(CODIGO_PROCURAR, MODO_SEM_GPS, MARCAS_SEM_GPS, "Procurar telemóvel",
+            Icon.createWithResource(contexto, R.drawable.ic_phone_outline))
+        pedirEmPartes(SET_WORKOUT_SCREEN, blocos)
     }
 
     /** Os blocos de uma entrada da lista de treinos: código, nome, modo e marcas, e o ícone em 20×20 e 28×28. */
@@ -872,7 +1043,7 @@ class Withings(
 
     private fun enviarAdicionado(a: Aviso) {
         a.enviadoEm = System.currentTimeMillis()
-        notificarServidor(fonte, fonteAncs(EVENTO_ADICIONADA, a.uid))
+        notificarServidor(fonte, fonteAncs(EVENTO_ADICIONADA, a.uid, a.categoria))
         handler.postDelayed({ verificar(a) }, ESPERA_PEDIDO_MS)
     }
 
@@ -914,13 +1085,13 @@ class Withings(
             val maximo = if (id in 1..3 && b.remaining() >= 2) b.getShort().toInt() and 0xFFFF else 0
             pedidos += id to maximo
         }
-        val a = avisos.values.firstOrNull { it.uid == uid }
+        val a = avisos.values.firstOrNull { it.uid == uid } ?: chamada?.takeIf { it.uid == uid }
         val resposta = ByteArrayOutputStream()
         resposta.write(0)
         resposta.write(ByteBuffer.allocate(4).order(ByteOrder.LITTLE_ENDIAN).putInt(uid).array())
         for ((id, maximo) in pedidos) {
             val v = if (a == null) "" else when (id) {
-                0 -> "${a.app}$SUFIXO_ICONES"
+                0 -> if (a.categoria == CATEGORIA_CHAMADA) a.app else "${a.app}$SUFIXO_ICONES"
                 1 -> a.nome
                 3 -> a.texto
                 else -> ""
@@ -953,10 +1124,10 @@ class Withings(
     }
 
     /** `evento | flags (importante) | categoria | contagem | UID`, em little-endian. */
-    private fun fonteAncs(evento: Int, uid: Int): ByteArray {
+    private fun fonteAncs(evento: Int, uid: Int, categoria: Int = 0): ByteArray {
         val adicionada = evento == EVENTO_ADICIONADA
         return ByteBuffer.allocate(8).order(ByteOrder.LITTLE_ENDIAN)
-            .put(evento.toByte()).put((if (adicionada) 0x02 else 0).toByte()).put(0)
+            .put(evento.toByte()).put((if (adicionada) 0x02 else 0).toByte()).put(categoria.toByte())
             .put((if (adicionada) 1 else 0).toByte()).putInt(uid).array()
     }
 
@@ -1003,7 +1174,8 @@ class Withings(
         }
         val nome = String(app.dados, 1, minOf(app.dados.size - 1, app.dados[0].toInt() and 0xFF))
             .removeSuffix(SUFIXO_ICONES)
-        val imagem = desenhar(avisos.values.lastOrNull { it.app == nome }?.icone, largura, altura)
+        val dona = avisos.values.lastOrNull { it.app == nome } ?: chamada?.takeIf { it.app == nome }
+        val imagem = desenhar(dona?.icone, largura, altura)
         val metaResposta = bloco(B_IMAGE_META, byteArrayOf(meta.dados[0], largura.toByte(), altura.toByte()))
         enviar(mensagem(GET_NOTIFICATION or RESPOSTA, listOf(bloco(B_APP_ID, app.dados), metaResposta) +
             pedacosDeImagem(umBit(imagem)), fim = true))
@@ -1158,6 +1330,13 @@ class Withings(
             return String(letras, 0, letras.size).replace(Regex("\\s+"), " ").trim()
         }
 
+        /** [texto] cortado entre palavras em [maximo] bytes, sem reticências: o espaço vai todo para o texto. */
+        private fun cortado(texto: String, maximo: Int): String {
+            val cabe = { t: String -> t.toByteArray().size <= maximo }
+            return if (cabe(texto)) texto
+                else cortarEntrePalavras(texto) { cabe(it.removeSuffix(RETICENCIAS)) }.removeSuffix(RETICENCIAS)
+        }
+
         private fun hex(s: String) = s.chunked(2).map { it.toInt(16).toByte() }.toByteArray()
 
         private fun texto(s: String) = s.toByteArray().let { byteArrayOf(it.size.toByte()) + it }
@@ -1266,6 +1445,8 @@ class Withings(
         private const val GET_LOCALE = 0x0144
         private const val DESCONHECIDA_014E = 0x014E
         private const val GET_TRACKER_WEAR_POS = 0x0150
+        /** O conteúdo dos ecrãs personalizados (os da lista de ecrãs com origem diferente de [ORIGEM_DE_FABRICA]). */
+        private const val CUSTO_SCREEN_SET = 0x0152
         private const val SET_SCREEN_LIST = 0x050C
         private const val GET_SCREEN_SETTINGS = 0x050D
         private const val GET_ALARM_ENABLED = 0x091A
@@ -1310,6 +1491,8 @@ class Withings(
         private const val B_RESULTADO = 0x0110
         private const val B_DESCONHECIDO_0217 = 0x0217
         private const val B_SCREEN_SETTINGS = 0x0516
+        /** Um ecrã personalizado: utilizador, início e fim (u32), o ecrã (u32), o estilo (u8) e a mensagem. */
+        private const val B_CUSTO_SCREEN = 0x0148
         /** Uma entrada da lista de treinos: código (u32), 0, nome, modo (u8), marcas (u16). */
         private const val B_WORKOUT_SCREEN = 0x013D
         /** O GPS do telemóvel (u16, 0 desligado), na resposta ao início de um treino. */
@@ -1349,10 +1532,44 @@ class Withings(
         private const val INTERVALO_PASSOS_MS = 5 * 60_000L
         /**
          * Os ecrãs do relógio e o lugar de cada um: o dos treinos (0x89, do Gadgetbridge) e depois os que a app da
-         * Withings gravou a 13/12/2026.
+         * Withings gravou a 13/12/2026, pelo lugar (nomes do withouthings): data 6 e definições 17. Tirados a pedido a
+         * 14/12/2026 para dar lugar aos personalizados (com 9 ecrãs o relógio reinicia): o do oxigénio (0x8B, lugar
+         * 10), o da temperatura (0x14B, lugar 20), o dos passos (0x7F, lugar 1), o do ritmo (0x82, lugar 4) e o do
+         * eletrocardiograma (0x8A, lugar 9).
          */
-        private val ECRAS = listOf(0x89 to 0xB, 0x84 to 6, 0x97 to 0x11, 0x82 to 4, 0x14B to 0x14, 0x7F to 1, 0x8A to 9,
-            0x8B to 0xA)
+        private val ECRAS = listOf(0x89 to 0xB, 0x84 to 6, 0x97 to 0x11)
+        /** A origem dos ecrãs do relógio; os personalizados da app da Withings têm outra, que vem do servidor. */
+        private const val ORIGEM_DE_FABRICA = 1
+        /** A origem dos ecrãs personalizados: outra que não a de fábrica (com 0 o relógio também aceita). */
+        private const val ORIGEM_PROPRIA = 2
+        /** Os identificadores dos ecrãs personalizados, fora dos de fábrica (0x7F a 0x14B). */
+        private const val ECRA_CALDEIRA = 50
+        private val ECRAS_NOTIFICACAO = listOf(51, 52, 53, 54, 55)
+        /** Os ecrãs que a lista aceita: com 9 o relógio reinicia. */
+        private const val MAXIMO_ECRAS = 8
+        /** As mensagens dos ecrãs personalizados valem de uma hora antes até este tempo depois de mandadas. */
+        private const val VALIDADE_ECRA_S = 365 * 24 * 3600
+        /** Os estilos das duas linhas de um ecrã personalizado. */
+        private const val ESTILO_LINHA_1: Byte = 1
+        private const val ESTILO_LINHA_2: Byte = 2
+        /** Os bytes de cada linha de um ecrã personalizado (a app da Withings corta as mensagens em 64). */
+        private const val MAXIMO_LINHA_ECRA = 64
+        /**
+         * A chamada a fingir de [encontrar], como a app da Withings manda quando o telemóvel toca: a categoria ANCS de
+         * chamada recebida e o identificador de app dela (sem o [SUFIXO_ICONES]), com o nome de quem liga e sem texto;
+         * com outro identificador e texto, o relógio mostrou-a como uma notificação.
+         */
+        private const val CATEGORIA_CHAMADA = 1
+        private const val CHAVE_CHAMADA = "swatchy:encontrar"
+        private const val APP_CHAMADA = "dialerApp-ringing"
+        private const val DURACAO_ENCONTRAR_MS = 30_000L
+        /** Vibrar (CMD_VIBRATOR do dicionário da app da Withings): ligado e desligado em ms (u16) e as vezes (u8). */
+        private const val VIBRAR = 0x09BA
+        private const val B_VIBRAR = 0x09CF
+        private const val VIBRAR_LIGADO_MS: Short = 1000
+        private const val VIBRAR_DESLIGADO_MS: Short = 500
+        private const val VIBRAR_VEZES: Byte = 2
+        private const val INTERVALO_VIBRAR_MS = 3_000L
         /**
          * Os códigos das entradas das notificações na lista de treinos: ténis, pingue-pongue, squash, badminton,
          * musculação, ginástica, pilates e ioga, de interior (modo 1 e marcas 1 no Gadgetbridge, sem GPS).
@@ -1360,6 +1577,10 @@ class Withings(
         private val CODIGOS_TREINO = listOf(12, 13, 14, 15, 16, 17, 19, 28)
         /** O código da entrada "Procurar telemóvel", no fim da lista de treinos: dança, também de interior. */
         private const val CODIGO_PROCURAR = 29
+        /** O código da entrada "Aquecer caldeira", antes do "Procurar telemóvel": boxe, também de interior. */
+        private const val CODIGO_AQUECER = 30
+        /** As entradas da lista de treinos que o relógio aceita (WORKOUT_MODE_SCREEN_MAX_NUMBER da app da Withings). */
+        private const val MAXIMO_ENTRADAS_TREINO = 8
         private const val MODO_SEM_GPS: Byte = 1
         private const val MARCAS_SEM_GPS: Short = 1
         private const val MAXIMO_NOME_TREINO = 32

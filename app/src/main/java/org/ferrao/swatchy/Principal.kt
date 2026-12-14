@@ -465,6 +465,9 @@ class Principal : ComponentActivity() {
                             aoTocar = { Nucleo.withings?.repetirInstalacao() })
                         Opcao(rememberVectorPainter(Icons.Filled.Notifications), "Notificação de teste",
                             "O registo diz se o relógio a pediu", aoTocar = { Nucleo.withings?.notificacaoDeTeste() })
+                        Opcao(rememberVectorPainter(Icons.Filled.Search), "Encontrar relógio",
+                            "Chamada a fingir e vibração durante 30 s; tocar outra vez para parar",
+                            aoTocar = { Nucleo.withings?.encontrar() })
                     }
                     if (temWithings) {
                         Opcao(rememberVectorPainter(Icons.AutoMirrored.Filled.List), "Registo",
@@ -861,7 +864,8 @@ class Principal : ComponentActivity() {
 
     /**
      * O Home Assistant da Swatchy ([Definicoes]): o endereço (o token vem por adb, como sempre) e as entidades que ela
-     * usa: as da caldeira, para o menu do relógio, e o interruptor de ensaio da voz.
+     * usa: as da caldeira, para o menu do relógio, o interruptor de ensaio da voz e a pessoa, para o ecrã da caldeira
+     * do Withings só em casa.
      */
     @Composable
     private fun DialogoHomeAssistant(fechar: () -> Unit) {
@@ -869,11 +873,13 @@ class Principal : ComponentActivity() {
             mutableStateListOf(
                 defs.haEndereco.orEmpty(), defs.caldeiraSonda.orEmpty(), defs.caldeiraBanhos.orEmpty(),
                 defs.caldeiraAquecer.orEmpty(), defs.caldeiraAlvo.orEmpty(), defs.vozEnsaio.orEmpty(),
+                defs.pessoaHa.orEmpty(),
             )
         }
         val rotulos = listOf(
             "Endereço (https://…)", "Temperatura da caldeira (sensor.…)", "Banhos em falta (counter.…)",
             "Aquecer agora (input_boolean.…)", "Temperatura alvo (input_number.…)", "Ensaio da voz (input_boolean.…)",
+            "Pessoa, para saber se estás em casa (person.…)",
         )
         AlertDialog(
             onDismissRequest = fechar,
@@ -900,6 +906,7 @@ class Principal : ComponentActivity() {
                     defs.caldeiraAquecer = campos[3]
                     defs.caldeiraAlvo = campos[4]
                     defs.vozEnsaio = campos[5]
+                    defs.pessoaHa = campos[6]
                     fechar()
                 }) { Text("Guardar") }
             },

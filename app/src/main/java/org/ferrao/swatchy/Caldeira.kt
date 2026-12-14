@@ -15,9 +15,14 @@ class Caldeira(private val defs: Definicoes) {
     /** A [temperatura] da sonda, em graus, os [banhos] que faltam e se o "Aquecer agora" está ligado ([aAquecer]). */
     data class Estado(val temperatura: Int, val banhos: Int, val aAquecer: Boolean)
 
-    fun estado() = Estado(ler(entidade(defs.caldeiraSonda, "sonda")).toDouble().roundToInt(),
-        ler(entidade(defs.caldeiraBanhos, "banhos")).toDouble().roundToInt(),
+    fun estado() = Estado(temperatura(), ler(entidade(defs.caldeiraBanhos, "banhos")).toDouble().roundToInt(),
         ler(entidade(defs.caldeiraAquecer, "aquecer agora")) == "on")
+
+    /** A temperatura da sonda, em graus. */
+    fun temperatura() = ler(entidade(defs.caldeiraSonda, "sonda")).toDouble().roundToInt()
+
+    /** O estado de outra [entidade] do mesmo Home Assistant: a pessoa, para o ecrã da caldeira só em casa. */
+    fun estado(entidade: String) = ler(entidade)
 
     /** Liga o "Aquecer agora" e devolve o que o relógio mostra ("A aquecer até 45 °C"). */
     fun aquecer(): String {

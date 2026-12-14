@@ -42,6 +42,11 @@ class Definicoes(private val contexto: Context) {
         get() = texto("caldeira_alvo")
         set(v) = guardarTexto("caldeira_alvo", v)
 
+    /** A pessoa no Home Assistant (person.…), para o ecrã da caldeira só em casa ([Withings]); sem ela, sempre. */
+    var pessoaHa: String?
+        get() = texto("pessoa_ha")
+        set(v) = guardarTexto("pessoa_ha", v)
+
     /** O interruptor de ensaio das automações de voz no Home Assistant ([Voz]); sem ele, a voz não faz comandos. */
     var vozEnsaio: String?
         get() = texto("voz_ensaio")

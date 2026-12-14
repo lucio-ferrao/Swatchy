@@ -178,6 +178,10 @@ class Gatt(
 
         override fun onMtuChanged(g: BluetoothGatt, mtu: Int, status: Int) {
             handler.post {
+                // O Android ou o aparelho também negoceiam o MTU sozinhos ao ligar, antes da descoberta dos serviços:
+                // só conta a resposta ao nosso pedido (a 14/12/2026, o Withings mandava o primeiro pedido sem
+                // características e ficava em ciclo).
+                if (emCurso !is Op.Mtu) return@post
                 ouvinte.mtu(if (status == BluetoothGatt.GATT_SUCCESS) mtu else 23)
                 concluida()
             }
