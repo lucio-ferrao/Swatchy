@@ -1066,8 +1066,8 @@ class Relogio(
     /**
      * Os eventos do fundo, pela ordem do início: dos eventos com hora da lista do Keyarchy ([doKeyarchy]; os de hoje, sem
      * os afastados lá), os que estão a decorrer e os que começam antes de [JANELA_EVENTO_MS] (o mostrador só tem 12
-     * horas: às 0h45, uma reunião às 14h ficava nas 2, como se fosse daqui a pouco); cada um fica até acabar. Os que
-     * começam perto uns dos outros arrumam-se no Mostrador.
+     * horas: às 0h45, uma reunião às 14h ficava nas 2, como se fosse daqui a pouco; desde 14/12/2026, a pedido, só os
+     * de menos de 10 horas); cada um fica até acabar. Os que começam perto uns dos outros arrumam-se no Mostrador.
      */
     private fun eventosNoFundo(doKeyarchy: List<Keyarchy.Entrada>, agora: Long) = comHora(doKeyarchy)
         .filter { it.fim > agora && it.inicio - agora < JANELA_EVENTO_MS }
@@ -1392,8 +1392,8 @@ class Relogio(
         private val HORA_REGISTO = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss")
         private const val PAUSA_FUNDO_MS = 3000L
         private const val PAUSA_MAXIMA_FUNDO_MS = 10 * 60_000L
-        /** Um evento só vai para o mostrador quando faltar menos do que isto para começar: as 12 horas dele. */
-        private const val JANELA_EVENTO_MS = 12 * 3_600_000L
+        /** Um evento só vai para o mostrador quando faltar menos do que isto para começar (o mostrador tem 12 h). */
+        private const val JANELA_EVENTO_MS = 10 * 3_600_000L
         // No mostrador: meio = as notificações pendentes (sem nenhuma, a voz); meio longo = a app de voz; baixo = o menu
         // ("não incomodar", encontrar o telemóvel); cima longo = a luz. Dentro das apps da Swatchy (relogio/): cima =
         // voltar ao mostrador, cima longo = a luz, meio = escolher, baixo = seguinte; na de voz, meio = o mais comum
