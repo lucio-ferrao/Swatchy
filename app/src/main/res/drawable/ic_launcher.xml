@@ -1,4 +1,0 @@
-<layer-list xmlns:android="http://schemas.android.com/apk/res/android">
-    <item><shape android:shape="oval"><solid android:color="#FF1B3A5C"/></shape></item>
-    <item android:drawable="@drawable/ic_watch" android:top="10dp" android:bottom="10dp" android:left="10dp" android:right="10dp"/>
-</layer-list>

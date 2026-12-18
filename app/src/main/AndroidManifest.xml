@@ -27,7 +27,7 @@
 
     <application
         android:label="Swatchy"
-        android:icon="@drawable/ic_launcher"
+        android:icon="@mipmap/ic_launcher"
         android:theme="@style/Tema"
         android:allowBackup="false">
 
